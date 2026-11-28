@@ -5,12 +5,24 @@ import numpy as np
 
 from astropy import constants as const, units as au
 from scipy.interpolate import RegularGridInterpolator
+from scipy.special import voigt_profile
 
 from sph_kernel import BETA_MAX
 
 MSUN10_G = 1e10 * const.M_sun.cgs.value     # internal mass unit (1e10 Msun) in g
 M_H_G    = const.m_p.cgs.value              # g, mass of an H atom (proton mass, to 0.05%)
 MPC_CM   = (1.0 * au.Mpc).to(au.cm).value   # 1 Mpc in cm
+
+# --- Lyman-alpha atomic data (Morton 2003, ApJS 149, 205) ---
+LYA_LAMBDA_CM = 1215.67e-8                  # rest wavelength, cm
+LYA_F         = 0.4164                      # oscillator strength
+LYA_GAMMA     = 6.265e8                     # damping constant (spontaneous decay rate), s^-1
+K_B           = const.k_B.cgs.value         # erg/K
+
+# Integrated cross section sigma = (pi e^2 / m_e c) f lambda [cm^3/s] (= 0.02654 * f * lambda); e in esu (CGS-Gaussian)
+SIGMA_LYA = np.pi * const.e.gauss.value**2 / (const.m_e.cgs.value * const.c.cgs.value) * LYA_F * LYA_LAMBDA_CM
+# Lorentzian half width at half maximum, in velocity: Gamma lambda / (4 pi)   [cm/s]
+GAMMA_LYA_V = LYA_GAMMA * LYA_LAMBDA_CM / (4.0 * np.pi)
 
 def select_particles(gas, axis, x0, y0):
     """Gas particles whose kernel (radius H = gamma h) intersects the line parallel to `axis` (0 = x, 1 = y, 2 = z)
@@ -92,6 +104,29 @@ def deposit(gas, idx, b, axis, tables, pixel_kms=1.0):
         "col_sum"  : col.sum(),                                                   # deposited sum across all pixels (must match col_total)
     }
 
+def optical_depth(line, damping=True):
+    """Lyman-alpha optical depth tau per pixel of a sightline (output of deposit).
+       Each pixel k is an absorber of column N_HI[k] at velocity v_H[k] + v_HI[k] (redshift space),
+       with a Voigt profile: thermal Gaussian (b = sqrt(2 k T / m_H)) convolved with the natural
+       Lorentzian (damping wings). damping=False gives a pure Gaussian."""
+    v_H = line["v_H"]              # pixel center in Hubble velocity [km/s] (from deposit)
+    npix = v_H.size
+    dv_pix  = v_H[1] - v_H[0]      # pixel width, km/s
+    box_kms = dv_pix * npix        # periodicity of the line in velocity
+
+    # initialization
+    tau = np.zeros(npix) # pre-allocation
+    gamma = GAMMA_LYA_V if damping else 0.0
+
+    for k in np.flatnonzero(line["N_HI"] > 0):  # empty pixels don't contribute to absorption
+        dv = v_H - (v_H[k] + line["v_HI"][k])              # distance from the line centre, km/s
+        dv -= box_kms * np.round(dv / box_kms)             # minimium image in velocity
+        b_cms = np.sqrt(2 * K_B * line["T_HI"][k] / M_H_G) # thermal Doppler broadening, cm/s
+        # voigt_profile is normalised to 1 over its argument: with dv in cm/s it is in s/cm,
+        # so N [cm^-2] * sigma [cm^3/s] * phi [s/cm] is dimensionless
+        tau += line["N_HI"][k] * SIGMA_LYA * voigt_profile(dv * 1e5, b_cms / np.sqrt(2), gamma) # dv * 1e5, km/s -> cm/s
+
+    return tau
 
 # Verificare in select_particles
 # Tranverse axis in cyclic order: t1, t2 = (axis + 1) % 3, (axis + 2) % 3

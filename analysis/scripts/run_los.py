@@ -10,7 +10,7 @@ from astropy import constants as const
 
 from colibre_io import DEFAULT_SNAP_DIR
 from los_io import LOS_DIR, los_catalogue, read_gas, read_sightline
-from sightlines import select_particles, deposit
+from sightlines import select_particles, deposit, optical_depth, SIGMA_LYA
 from sph_kernel import column_tables
 from weighted_stats import weighted_percentiles
 
@@ -112,6 +112,14 @@ def main():
         print(f"     Pixels (1 km/s)                      :     {line['N_HI'].size}")
         print(f"     Conservation sum(pixels)/sum(parts)-1:     {line['col_sum'] / line['col_total'] - 1:.1e}")
         print(f"     log10 max N_HI [cm^-2]               :     {np.log10(line['N_HI'].max()):.2f}")
+        
+        # Function optical_depth from sightlines.py (Lyman-alpha optical depth tau per pixel of a sightline)
+        tau = optical_depth(line, damping=True)
+        dv_cms = (line["v_H"][1] - line["v_H"][0]) * 1e5                     # pixel width in velocity, converted in cm/s
+        area   = tau.sum() * dv_cms / (SIGMA_LYA * line["N_HI"].sum()) - 1   # int tau dv = sigma sum N
+        print(f"     tau area check (int tau dv / sigma N - 1):     {area:.1e}")
+        print(f"     tau max, mean transmitted flux <F>       :     {tau.max():.2e}, {np.exp(-tau).mean():.4f}")
+
         return
 
     filename = os.path.join(LOS_DIR, f"los_{args.file:04d}.hdf5")
