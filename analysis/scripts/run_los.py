@@ -10,7 +10,8 @@ from astropy import constants as const
 
 from colibre_io import DEFAULT_SNAP_DIR
 from los_io import LOS_DIR, los_catalogue, read_gas, read_sightline
-from sightlines import select_particles
+from sightlines import select_particles, deposit
+from sph_kernel import column_tables
 from weighted_stats import weighted_percentiles
 
 MSUN_G = const.M_sun.cgs.value      # g
@@ -99,11 +100,18 @@ def main():
         gas = read_gas(filename)
         check_gas(filename, gas)
 
+        # Function select_particles from sightlines.py (gas particles whose kernel (H = gamma h) intersects the sightline)
         idx, b = select_particles(gas, args.axis, *args.xy)
         H_sel  = gas["H"][idx]
         print(f"\n[+] Sightline along axis {args.axis} at {args.xy} cMpc")
         print(f"     Particles intersecting it                            :     {idx.size} ({idx.size / gas['mass'].size:.2e} of all)")
         print(f"     Kernel radius (H) range of these particles [cMpc]    :     [{H_sel.min():.3e} - {H_sel.max():.3e}]")
+
+        # Function deposit from sightlines.py (deposit HI of the selected particles along the sightline)
+        line = deposit(gas, idx, b, args.axis, column_tables()) # column_tables lookup table built in sph_kernel.py
+        print(f"     Pixels (1 km/s)                      :     {line['N_HI'].size}")
+        print(f"     Conservation sum(pixels)/sum(parts)-1:     {line['col_sum'] / line['col_total'] - 1:.1e}")
+        print(f"     log10 max N_HI [cm^-2]               :     {np.log10(line['N_HI'].max()):.2f}")
         return
 
     filename = os.path.join(LOS_DIR, f"los_{args.file:04d}.hdf5")

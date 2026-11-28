@@ -1,7 +1,16 @@
-"""Own sightlines through the gas of a snapshot (internal comoving units: 
+"""Build sightlines through the gas of a snapshot (internal comoving units: 
    cMpc, km/s, 1e10 Msun)."""
 
 import numpy as np
+
+from astropy import constants as const, units as au
+from scipy.interpolate import RegularGridInterpolator
+
+from sph_kernel import BETA_MAX
+
+MSUN10_G = 1e10 * const.M_sun.cgs.value     # internal mass unit (1e10 Msun) in g
+M_H_G    = const.m_p.cgs.value              # g, mass of an H atom (proton mass, to 0.05%)
+MPC_CM   = (1.0 * au.Mpc).to(au.cm).value   # 1 Mpc in cm
 
 def select_particles(gas, axis, x0, y0):
     """Gas particles whose kernel (radius H = gamma h) intersects the line parallel to `axis` (0 = x, 1 = y, 2 = z)
@@ -12,13 +21,79 @@ def select_particles(gas, axis, x0, y0):
     #   axis = "y": the line runs along y, (x0, y0) are its (x, z)
     t1, t2 = [i for i in range(3) if i != axis]
     L  = gas["L"]
-    dx = gas["pos"][:, t1] - x0                # component of the distance in the plane
+    dx = gas["pos"][:, t1] - x0          # component of the distance in the plane
     dy = gas["pos"][:, t2] - y0
-    dx -= L * np.round(dx / L)                 # minimum image
+    dx -= L * np.round(dx / L)           # minimum image
     dy -= L * np.round(dy / L)
-    b   = np.hypot(dx, dy)                     # impact parameter
-    idx = np.flatnonzero(b < gas["H"])
+    b   = np.hypot(dx, dy)               # impact parameter
+    # (N_sel,) 1D array of integers of the index of the particles interesecting the Los in the snapshot, so that deposit consider only these
+    idx = np.flatnonzero(b < gas["H"])   # b < gas["H"] creates a Npart vector, N_sel True values where the SPH sphere intersects the sightline
     return idx, b[idx]
 
+def deposit(gas, idx, b, axis, tables, pixel_kms=1.0):
+    """Deposit the HI of the selected particles on the pixels of a sightline (real space, Hubble velocity).
+       gas, idx, b : output of read_gas and select_particles (cMpc, km/s, 1e10 Msun)
+       axis        : direction of the line (0, 1, 2)
+        tables      : output of column_tables (beta, Sigma(beta), u, P(beta, u))
+       Returns per pixel: v_H [km/s] (pixel centre), N_HI [cm^-2, physical], v_HI [km/s], T_HI [K],
+       plus col_total (sum of the particle columns, for the conservation check)."""
+    # Impact parameter, kernel_column, line coordinate, fraction of the column at coordinate < u 
+    beta_g, sigma_g, u_g, P_g = tables # unpack from lookup table column_tables in sph_kernel.py
+    P_linear = RegularGridInterpolator((beta_g, u_g), P_g, method='linear')  # built once per call
+
+    # --- Pixels: box length in velocity (Hubble flow) split into pixels of ~pixel_kms ---
+    L = gas["L"]                              # box side, cMpc
+    box_kms = gas["a"] * gas["Hz"] * L        # Hubble delta_vel corresponding to physical box side
+    npix = int(round(box_kms / pixel_kms))    # round to closest integer
+    dl = L / npix                             # pixel size, cMpc
+
+    # --- Selected particles, indexing via idx ---
+    H = gas["H"][idx]                         # kernel radius, cMpc
+    beta = np.minimum(b / H, BETA_MAX)        # preventing to exceed the table
+    l = gas["pos"][idx, axis]                 # position along the line, cMpc
+    c = H * np.sqrt(1.0 - beta**2)            # half chord of the line inside the kernel
+    weight = gas["m_HI"][idx] * np.interp(beta, beta_g, sigma_g) / H**2   # total column, 1e10 Msun / cMpc^2
+
+    # --- Pixel edges touched by each particle (unwrapped integers: may be < 0 or > npix), (N_sel,) 1D array of integers ---
+    k_lo    = np.floor((l - c) / dl).astype(np.int64) # leftmost pixel edge index before chord entry
+    k_hi    = np.ceil((l + c) / dl).astype(np.int64)  # rightmost pixel edge index after chord exit
+    n_edges = k_hi - k_lo + 1 # number of the edges enclosing the spehere (npix + 1)
+
+    # --- Split the particle into as many elements as there are edges: one element per (particle, edge) ---
+    # repeats the index of each particle as many times as there are walls associated with it
+    owner = np.repeat(np.arange(idx.size), n_edges)               # particle of each element (particle owning the edge)
+    start = np.repeat(np.cumsum(n_edges) - n_edges, n_edges)      # starting offset of each particle block in flattened array
+
+    k = k_lo[owner] + (np.arange(owner.size) - start)             # unwrapped edge index k for every (particle, edge) element
+
+    # --- Cumulative fraction P at every edge (0 before the chord, 1 after it) ---
+    u_e = np.clip((k * dl - l[owner]) / c[owner], -1.0, 1.0) # normalized chord coordinate u = (e_k - l)/c in [-1, 1], clip for P = 0 or 1 out of the support
+    P_e = P_linear(np.column_stack([beta[owner], u_e]))      # cumulative mass fraction before edge k: P(-1)=0, P(1)=1
+
+    # --- Pixel contributions: differences between consecutive edges of the SAME particle ---
+    same  = owner[1:] == owner[:-1]                           # boolean mask to discard the difference between the last edge of a particle and the first of the next
+    p_own = owner[:-1][same]                                  # local particle index for each valid pixel segment
+    pix = k[:-1][same] % npix                                 # wrap pixel index into [0, npix) for periodic box
+    w  = weight[p_own] * np.diff(P_e)[same]                    # HI column deposited in pixel `pix`: weight * (P_{k+1} - P_k)                
+
+    # --- Accumulate on the pixels (minilength=npix to have npix elements even if last pixels are empty) ---
+    col  = np.bincount(pix, weights=w, minlength=npix) # bincount sums the weights of equal indices
+    colv = np.bincount(pix, weights=w * gas["vel"][idx, axis][p_own], minlength=npix)
+    colT = np.bincount(pix, weights=w * gas["T"][idx][p_own], minlength=npix)
+
+    # --- Convert to physical N_HI and compute HI-weighted averages (0 in empty pixels to avoid 0/0) ---
+    filled = col > 0
+    return {
+        "v_H"      : (np.arange(npix) + 0.5) * box_kms / npix,                    # pixel center in Hubble velocity [km/s]
+        "N_HI"     : col * MSUN10_G / M_H_G / (gas["a"] * MPC_CM)**2,             # physical HI column density [cm^-2]
+        "v_HI"     : np.divide(colv, col, out=np.zeros(npix), where=filled),      # HI-weighted peculiar velocity [km/s]
+        "T_HI"     : np.divide(colT, col, out=np.zeros(npix), where=filled),      # HI-weighted temperature [K]
+        "col_total": weight.sum(),                                                # analytical sum of particle columns (conservation check)
+        "col_sum"  : col.sum(),                                                   # deposited sum across all pixels (must match col_total)
+    }
+
+
+# Verificare in select_particles
 # Tranverse axis in cyclic order: t1, t2 = (axis + 1) % 3, (axis + 2) % 3
 #  t1, t2 = (axis + 1) % 3, (axis + 2) % 3    # e.g. axis = 2 -> (0, 1) -> x and y cyclic order
+# h5dump -a /LOS_0070/Xaxis -a /LOS_0070/Yaxis /cosma8/data/dp004/colibre/Runs/L0025N0752/Thermal/los/los_0051.hdf5
