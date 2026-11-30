@@ -10,7 +10,7 @@ from astropy import constants as const
 
 from colibre_io import DEFAULT_SNAP_DIR
 from los_io import LOS_DIR, los_catalogue, read_gas, read_sightline
-from sightlines import select_particles, deposit, optical_depth, SIGMA_LYA
+from sightlines import select_particles, deposit, optical_depth,find_absorbers, absorber_class, SIGMA_LYA, ABS_EDGES, ABS_NAMES
 from sph_kernel import column_tables
 from weighted_stats import weighted_percentiles
 
@@ -108,17 +108,26 @@ def main():
         print(f"     Kernel radius (H) range of these particles [cMpc]    :     [{H_sel.min():.3e} - {H_sel.max():.3e}]")
 
         # Function deposit from sightlines.py (deposit HI of the selected particles along the sightline)
+        print(f"\n[--] Column deposition onto pixels")
         line = deposit(gas, idx, b, args.axis, column_tables()) # column_tables lookup table built in sph_kernel.py
         print(f"     Pixels (1 km/s)                      :     {line['N_HI'].size}")
         print(f"     Conservation sum(pixels)/sum(parts)-1:     {line['col_sum'] / line['col_total'] - 1:.1e}")
         print(f"     log10 max N_HI [cm^-2]               :     {np.log10(line['N_HI'].max()):.2f}")
         
         # Function optical_depth from sightlines.py (Lyman-alpha optical depth tau per pixel of a sightline)
+        print(f"\n[--] Optical depth and mean trasmitted flux")
         tau = optical_depth(line, damping=True)
         dv_cms = (line["v_H"][1] - line["v_H"][0]) * 1e5                     # pixel width in velocity, converted in cm/s
         area   = tau.sum() * dv_cms / (SIGMA_LYA * line["N_HI"].sum()) - 1   # int tau dv = sigma sum N
         print(f"     tau area check (int tau dv / sigma N - 1):     {area:.1e}")
         print(f"     tau max, mean transmitted flux <F>       :     {tau.max():.2e}, {np.exp(-tau).mean():.4f}")
+
+        # Function find_absorbers from sightlines.py: Absorbers classification. Stability test against different deltav windows
+        print(f"\n[--] Absorbers in redshift space, stability vs the window +-dv")
+        for dv_win in (25, 50, 100, 200): # stability of the absorbers vs window
+            v_abs, logN = find_absorbers(line, dv_win)
+            print(f"     dv = +-{dv_win:3d} km/s: v = {np.round(v_abs)}, logN = {np.round(logN, 2)}, "
+                    f"class = {absorber_class(logN)}")
 
         return
 

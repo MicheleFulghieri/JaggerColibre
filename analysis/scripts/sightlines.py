@@ -24,6 +24,10 @@ SIGMA_LYA = np.pi * const.e.gauss.value**2 / (const.m_e.cgs.value * const.c.cgs.
 # Lorentzian half width at half maximum, in velocity: Gamma lambda / (4 pi)   [cm/s]
 GAMMA_LYA_V = LYA_GAMMA * LYA_LAMBDA_CM / (4.0 * np.pi)
 
+# --- HI absorber classes, log10 N_HI [cm^-2] (LLS: tau_LL = 1; sub-DLA: Peroux+2003; DLA: Wolfe+1986) ---
+ABS_EDGES = np.array([17.2, 19.0, 20.3])
+ABS_NAMES = np.array(["below", "LLS", "subDLA", "DLA"])
+
 def select_particles(gas, axis, x0, y0):
     """Gas particles whose kernel (radius H = gamma h) intersects the line parallel to `axis` (0 = x, 1 = y, 2 = z)
        through (x0, y0) [cMpc] on the two perpendicular axes.
@@ -112,7 +116,7 @@ def optical_depth(line, damping=True):
     v_H = line["v_H"]              # pixel center in Hubble velocity [km/s] (from deposit)
     npix = v_H.size
     dv_pix  = v_H[1] - v_H[0]      # pixel width, km/s
-    box_kms = dv_pix * npix        # periodicity of the line in velocity
+    box_kms = dv_pix * npix        # periodicity of the line in velocity [km/s]
 
     # initialization
     tau = np.zeros(npix) # pre-allocation
@@ -128,6 +132,55 @@ def optical_depth(line, damping=True):
 
     return tau
 
+def find_absorbers(line, dv_win=50.0, logN_min=ABS_EDGES[0]):
+    """Absorbers along a sightline (output of deposit): total N_HI within +-dv_win [km/s] in redshift space.
+       Greedy: take the window with the largest column, record it, blank it, repeat while above 10**logN_min.
+       Returns the column-weighted centre velocity [km/s] and log10 N_HI [cm^-2] of each absorber."""
+    # Sightline velocity pixel and peculiar velocity of HI absorbers (using line from deposit function)
+    v_H = line["v_H"]              # pixel center in Hubble velocity [km/s] (from deposit), (npix) 1D array
+    v_HI = line["v_HI"]            # HI-weighted peculiar velocity [km/s] (from deposit)
+    npix = v_H.size
+    dv_pix  = v_H[1] - v_H[0]      # pixel width, km/s
+    box_kms = dv_pix * npix        # periodicity of the line in velocity [km/s]
+
+    # Column in redshift space: each pixel moved by its HI-weighted peculiar velocity (periodic), as seen by an observer
+    pix = np.floor((v_H + v_HI) / dv_pix).astype(np.int64) % npix # mapping pixel in redshiift space: floor() -> pixel at which it falls, % for periodicity, int64 for bincoint indices
+    N_z = np.bincount(pix, weights=line["N_HI"], minlength=npix)  # use the HI column (tau is saturated for LLS, sub-DLA and DLA)
+
+    # Periodic sum over 2m+1 pixels: how much of a column lies within +- deltav of each pixel
+    m = int(round(dv_win / dv_pix))       # half window in pixel units (dv_win is half amplitude of the velocity window)
+    off = np.arange(-m, m + 1)            # pixel offsets inside a window
+    v_abs, logN = [], []
+
+    while True:
+        # periodic moving sum over 2m+1 pixels: pad with the wrapped ends and convolution with a vector of ones gives the sum of the neighbours
+        N_px_abs = np.concatenate((N_z[-m:], N_z, N_z[:m])) # paddinig: total column in a pixel window centered in the pixel k and large 2m + 1, (npix + 2m) array
+        N_win = np.convolve(N_px_abs, np.ones(2 * m + 1), mode='valid') # 'valid' gives the value only where the two arrays fully overlaps -> npix values
+
+        # Find the pixel of the stronger absorber (the class is established based on the sum, not on N_z, the peak)
+        k = N_win.argmax() # index of the center of the 101 km/s (for deltav = 50 km/s) window which contains the maximum total column of HI along the entire sightline
+
+        # Exit condition: if even the richest window is below the LLS, it doesn't rest no absorber
+        if N_win[k] < 10**logN_min:
+            break
+
+        win = (k + off) % npix # window in periodic indices
+
+        # Store the position and the column
+        # If the column as a plateau argmax finds only the first value of N_win, while the actual center (% box_kms safe across the periodic edge)
+        v_abs.append((v_H[k] + dv_pix * np.sum(N_z[win] * off) / N_win[k]) % box_kms) # column-weighted centroid as an offset from pixel k: p.sum(N_z[win] * off) / N_win[k] is the mean displacement in px wrt k
+        logN.append(np.log10(N_win[k]))
+        N_z[win] = 0.0                  # blank the window just cataloged: the next iteration finds the next stronger system of the sightline
+    return np.array(v_abs), np.array(logN)
+
+def absorber_class(logN):
+    """Class name of each absorber from its log10 N_HI [cm^-2] (edges ABS_EDGES, left edge included). 
+    - "below"  :  logN < 17.2
+    - "LLS"    :  17.2 <= logN < 19.0
+    - "subDLA" :  19.0 <= logN < 20.3
+    - "DLA"    :  logN >= 20.3 """
+    return ABS_NAMES[np.digitize(logN, ABS_EDGES)] # np.digitize returns the index of the interval og ABS_EDGES on which logN falls
+    
 # Verificare in select_particles
 # Tranverse axis in cyclic order: t1, t2 = (axis + 1) % 3, (axis + 2) % 3
 #  t1, t2 = (axis + 1) % 3, (axis + 2) % 3    # e.g. axis = 2 -> (0, 1) -> x and y cyclic order

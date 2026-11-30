@@ -36,7 +36,7 @@ def kernel_column(beta):
 
 def column_tables(n_beta=256, n_u=1001):
     """Tables of the M5 kernel along a line, in units of the kernel radius H.
-       beta  : impact parameters b / H in [0, BETA_MAX]                       (n_beta,)
+       beta  : impact parameters b / H in [0, BETA_MAX]                        (n_beta,)
        sigma : total column Sigma(beta), as kernel_column                      (n_beta,)
        u     : line coordinate s / s_max in [-1, 1], s_max = sqrt(1 - beta^2)  (n_u,)
        P     : fraction of the column at coordinate < u                        (n_beta, n_u), P(-1) = 0, P(1) = 1"""
