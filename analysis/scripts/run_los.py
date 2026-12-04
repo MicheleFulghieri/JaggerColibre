@@ -124,7 +124,7 @@ def main():
 
         # Function find_absorbers from sightlines.py: Absorbers classification. Stability test against different deltav windows
         print(f"\n[--] Absorbers in redshift space, stability vs the window +-dv")
-        for dv_win in (25, 50, 100, 200): # stability of the absorbers vs window
+        for dv_win in (2, 5, 10, 25, 50, 100, 200): # stability of the absorbers vs window
             v_abs, logN = find_absorbers(line, dv_win)
             print(f"     dv = +-{dv_win:3d} km/s: v = {np.round(v_abs)}, logN = {np.round(logN, 2)}, "
                     f"class = {absorber_class(logN)}")

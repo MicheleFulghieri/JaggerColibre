@@ -7,7 +7,7 @@ import numpy as np
 from scipy.integrate import quad, cumulative_trapezoid
 from scipy.interpolate import RegularGridInterpolator
 
-KERNEL_CONSTANT = 15625.0 / (512.0 * np.pi)      # 3D normalisation C
+KERNEL_CONSTANT = 15625.0 / (512.0 * np.pi)      # ~ 9.71, 3D normalisation C
 BETA_MAX = 0.999 # Sigma(0.999) / Sigma(0) = 1.5e-13: particles beyond contribute nothing, < 1 to avoid degenerate zero-length chord (0/0) at beta = 1
 
 def quartic_spline(x):

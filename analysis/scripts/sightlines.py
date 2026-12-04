@@ -50,7 +50,7 @@ def deposit(gas, idx, b, axis, tables, pixel_kms=1.0):
     """Deposit the HI of the selected particles on the pixels of a sightline (real space, Hubble velocity).
        gas, idx, b : output of read_gas and select_particles (cMpc, km/s, 1e10 Msun)
        axis        : direction of the line (0, 1, 2)
-        tables      : output of column_tables (beta, Sigma(beta), u, P(beta, u))
+       tables      : output of column_tables (beta, Sigma(beta), u, P(beta, u))
        Returns per pixel: v_H [km/s] (pixel centre), N_HI [cm^-2, physical], v_HI [km/s], T_HI [K],
        plus col_total (sum of the particle columns, for the conservation check)."""
     # Impact parameter, kernel_column, line coordinate, fraction of the column at coordinate < u 
@@ -90,7 +90,7 @@ def deposit(gas, idx, b, axis, tables, pixel_kms=1.0):
     same  = owner[1:] == owner[:-1]                           # boolean mask to discard the difference between the last edge of a particle and the first of the next
     p_own = owner[:-1][same]                                  # local particle index for each valid pixel segment
     pix = k[:-1][same] % npix                                 # wrap pixel index into [0, npix) for periodic box
-    w  = weight[p_own] * np.diff(P_e)[same]                    # HI column deposited in pixel `pix`: weight * (P_{k+1} - P_k)                
+    w  = weight[p_own] * np.diff(P_e)[same]                   # HI column deposited in pixel `pix`: weight * (P_{k+1} - P_k)                
 
     # --- Accumulate on the pixels (minilength=npix to have npix elements even if last pixels are empty) ---
     col  = np.bincount(pix, weights=w, minlength=npix) # bincount sums the weights of equal indices
@@ -128,11 +128,11 @@ def optical_depth(line, damping=True):
         b_cms = np.sqrt(2 * K_B * line["T_HI"][k] / M_H_G) # thermal Doppler broadening, cm/s
         # voigt_profile is normalised to 1 over its argument: with dv in cm/s it is in s/cm,
         # so N [cm^-2] * sigma [cm^3/s] * phi [s/cm] is dimensionless
-        tau += line["N_HI"][k] * SIGMA_LYA * voigt_profile(dv * 1e5, b_cms / np.sqrt(2), gamma) # dv * 1e5, km/s -> cm/s
+        tau += line["N_HI"][k] * SIGMA_LYA * voigt_profile(dv * 1e5, b_cms / np.sqrt(2), gamma) # dv * 1e5, km/s -> cm/s, np.sqrt(2) from scipy convention on b
 
     return tau
 
-def find_absorbers(line, dv_win=50.0, logN_min=ABS_EDGES[0]):
+def find_absorbers(line, dv_win=5.0, logN_min=ABS_EDGES[0]):
     """Absorbers along a sightline (output of deposit): total N_HI within +-dv_win [km/s] in redshift space.
        Greedy: take the window with the largest column, record it, blank it, repeat while above 10**logN_min.
        Returns the column-weighted centre velocity [km/s] and log10 N_HI [cm^-2] of each absorber."""
@@ -181,7 +181,3 @@ def absorber_class(logN):
     - "DLA"    :  logN >= 20.3 """
     return ABS_NAMES[np.digitize(logN, ABS_EDGES)] # np.digitize returns the index of the interval og ABS_EDGES on which logN falls
     
-# Verificare in select_particles
-# Tranverse axis in cyclic order: t1, t2 = (axis + 1) % 3, (axis + 2) % 3
-#  t1, t2 = (axis + 1) % 3, (axis + 2) % 3    # e.g. axis = 2 -> (0, 1) -> x and y cyclic order
-# h5dump -a /LOS_0070/Xaxis -a /LOS_0070/Yaxis /cosma8/data/dp004/colibre/Runs/L0025N0752/Thermal/los/los_0051.hdf5
