@@ -132,7 +132,7 @@ def optical_depth(line, damping=True):
 
     return tau
 
-def find_absorbers(line, dv_win=5.0, logN_min=ABS_EDGES[0]):
+def find_absorbers(line, dv_win=25.0, logN_min=ABS_EDGES[0]):
     """Absorbers along a sightline (output of deposit): total N_HI within +-dv_win [km/s] in redshift space.
        Greedy: take the window with the largest column, record it, blank it, repeat while above 10**logN_min.
        Returns the column-weighted centre velocity [km/s] and log10 N_HI [cm^-2] of each absorber."""
@@ -148,8 +148,8 @@ def find_absorbers(line, dv_win=5.0, logN_min=ABS_EDGES[0]):
     N_z = np.bincount(pix, weights=line["N_HI"], minlength=npix)  # use the HI column (tau is saturated for LLS, sub-DLA and DLA)
 
     # Periodic sum over 2m+1 pixels: how much of a column lies within +- deltav of each pixel
-    m = int(round(dv_win / dv_pix))       # half window in pixel units (dv_win is half amplitude of the velocity window)
-    off = np.arange(-m, m + 1)            # pixel offsets inside a window
+    m = max(1, int(round(dv_win / dv_pix)))  # half window in pixel units (dv_win is half amplitude of the velocity window), max with 1 for the limit case m=0 if dv_win < dv_pix/2
+    off = np.arange(-m, m + 1)               # pixel offsets inside a window
     v_abs, logN = [], []
 
     while True:
@@ -158,7 +158,7 @@ def find_absorbers(line, dv_win=5.0, logN_min=ABS_EDGES[0]):
         N_win = np.convolve(N_px_abs, np.ones(2 * m + 1), mode='valid') # 'valid' gives the value only where the two arrays fully overlaps -> npix values
 
         # Find the pixel of the stronger absorber (the class is established based on the sum, not on N_z, the peak)
-        k = N_win.argmax() # index of the center of the 101 km/s (for deltav = 50 km/s) window which contains the maximum total column of HI along the entire sightline
+        k = N_win.argmax() # index of the center of the (2 deltav + 1) km/s (e.g. 51 km/s for deltav = 25 km/s) window which contains the maximum total column of HI along the entire sightline
 
         # Exit condition: if even the richest window is below the LLS, it doesn't rest no absorber
         if N_win[k] < 10**logN_min:
