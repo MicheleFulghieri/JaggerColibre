@@ -81,6 +81,7 @@ def read_gas(filename):
             "z"        : cosmo["Redshift"][0],
             "a"        : cosmo["Scale-factor"][0],
             "Hz"       : cosmo["H [internal units]"][0],                                     # km/s/Mpc
+            "H0"       : cosmo["H0 [internal units]"][0],                                    # km/s/Mpc
             "rho_crit0": cosmo["Critical density at redshift zero [internal units]"][0],     # 1e10 Msun / cMpc^3
             "L"        : f["Header"].attrs["BoxSize"][0],                                    # cMpc
             "gamma"    : f["HydroScheme"].attrs["Kernel gamma"][0],

@@ -7,11 +7,12 @@ from astropy import constants as const, units as au
 from scipy.interpolate import RegularGridInterpolator
 from scipy.special import voigt_profile
 
-from sph_kernel import BETA_MAX
+from sph_kernel import BETA_MAX, column_tables
 
 MSUN10_G = 1e10 * const.M_sun.cgs.value     # internal mass unit (1e10 Msun) in g
 M_H_G    = const.m_p.cgs.value              # g, mass of an H atom (proton mass, to 0.05%)
 MPC_CM   = (1.0 * au.Mpc).to(au.cm).value   # 1 Mpc in cm
+C_KMS = const.c.to("km/s").value            # speed of light, km/s
 
 # --- Lyman-alpha atomic data (Morton 2003, ApJS 149, 205) ---
 LYA_LAMBDA_CM = 1215.67e-8                  # rest wavelength, cm
@@ -27,6 +28,9 @@ GAMMA_LYA_V = LYA_GAMMA * LYA_LAMBDA_CM / (4.0 * np.pi)
 # --- HI absorber classes, log10 N_HI [cm^-2] (LLS: tau_LL = 1; sub-DLA: Peroux+2003; DLA: Wolfe+1986) ---
 ABS_EDGES = np.array([17.2, 19.0, 20.3])
 ABS_NAMES = np.array(["below", "LLS", "subDLA", "DLA"])
+
+# --- Sightlines parameters ----
+DV_WIN = 25.0  # km/s, half-width of the velocity window of the absorbers
 
 def select_particles(gas, axis, x0, y0):
     """Gas particles whose kernel (radius H = gamma h) intersects the line parallel to `axis` (0 = x, 1 = y, 2 = z)
@@ -132,7 +136,7 @@ def optical_depth(line, damping=True):
 
     return tau
 
-def find_absorbers(line, dv_win=25.0, logN_min=ABS_EDGES[0]):
+def find_absorbers(line, dv_win=DV_WIN, logN_min=ABS_EDGES[0]):
     """Absorbers along a sightline (output of deposit): total N_HI within +-dv_win [km/s] in redshift space.
        Greedy: take the window with the largest column, record it, blank it, repeat while above 10**logN_min.
        Returns the column-weighted centre velocity [km/s] and log10 N_HI [cm^-2] of each absorber."""
@@ -148,7 +152,7 @@ def find_absorbers(line, dv_win=25.0, logN_min=ABS_EDGES[0]):
     N_z = np.bincount(pix, weights=line["N_HI"], minlength=npix)  # use the HI column (tau is saturated for LLS, sub-DLA and DLA)
 
     # Periodic sum over 2m+1 pixels: how much of a column lies within +- deltav of each pixel
-    m = max(1, int(round(dv_win / dv_pix)))  # half window in pixel units (dv_win is half amplitude of the velocity window), max with 1 for the limit case m=0 if dv_win < dv_pix/2
+    m = max(1, int(round(dv_win / dv_pix)))  # half window in pixel units (DV_WIN is half amplitude of the velocity window), max with 1 for the limit case m=0 if DV_WIN < dv_pix/2
     off = np.arange(-m, m + 1)               # pixel offsets inside a window
     v_abs, logN = [], []
 
@@ -179,5 +183,62 @@ def absorber_class(logN):
     - "LLS"    :  17.2 <= logN < 19.0
     - "subDLA" :  19.0 <= logN < 20.3
     - "DLA"    :  logN >= 20.3 """
-    return ABS_NAMES[np.digitize(logN, ABS_EDGES)] # np.digitize returns the index of the interval og ABS_EDGES on which logN falls
+    return ABS_NAMES[np.digitize(logN, ABS_EDGES)] # np.digitize returns the index of the interval of ABS_EDGES on which logN falls
+
+def random_sightlines(gas, n_lines, dv_win=DV_WIN, seed=42):
+    """Random sightlines through the whole box: positions uniform in the plane, axes cycled 0, 1, 2, 0, ...
+       For each line: deposit -> tau -> mean flux <F>, absorbers within +-dv_win [km/s], counts per class.
+       Returns a dict with
+         per absorber : logN [log10 cm^-2], v_abs [km/s], line_id (index of its line)
+         per line     : F_mean, n_per_line (n_lines, 4) counts below/LLS/subDLA/DLA, axes, xy [cMpc]
+         scalars      : dX = H0 (1+z)^2 L / c (absorption path of ONE line), z, dv_win, seed"""
+    rng = np.random.default_rng(seed)   # reproducibility: same seed -> same lines
     
+    axes = np.arange(n_lines) % 3  # 0, 1, 2, 0, ...: balance the number of lines beetween the axes, no preferred direction
+    xy = rng.uniform(0.0, gas["L"], size=(n_lines, 2))   # row i = (x0, y0) of line i, uniform in [0, L), L non included (periodicity: L=0)
+    tables = column_tables()       # instantiate the table from sph_kernel.py, independent of the line: build once
+
+    # containers for line data, for each line (length=n_lines): known length -> preallocated arrays
+    F_mean = np.zeros(n_lines)
+    class_counts = np.zeros((n_lines, ABS_NAMES.size), dtype=np.int64)  # for each line counts the four classes (below/LLS/subDLA/DLA)
+
+    # lists for absorbers: unknown length -> lists, joined at the end
+    # line_id = [ [ 0, 0, ...], [1, 1, ...], ..., [n, n, ...]] number of the line repeated for the number of the absorbers, for each line
+    logN, v_abs, line_id = [], [], []
+
+    for i in range(n_lines):
+        # Select the particles intersecting the los, deposit the column
+        part_idx, part_b = select_particles(gas, axes[i], xy[i, 0], xy[i, 1]) # index and impact parameter of particles whose kernel intersects the los
+        line = deposit(gas, part_idx, part_b, axis=axes[i], tables=tables, pixel_kms=1.0) # dictionary of v_H, N_HI, v_HI, T_HI per pixel of the line
+
+        # Optical depth and trasmission
+        tau = optical_depth(line, damping=True) # optical depth per pixel
+        F_mean[i] = np.exp(-tau).mean()         # mean of the flux
+
+        # Velocity and column of the absorber 
+        vel, lN = find_absorbers(line, dv_win=dv_win, logN_min=ABS_EDGES[0])
+
+        # Counts of the absorbers per line (class "below" zero counts due to lower treshold logN_min in find_absorbers)
+        # np.digitize count the lN in each ABS_EDGES bin and bincount counts the occurrencies of each index and due to ABS_NAMES.size returns always 4 numbers
+        class_counts[i] = np.bincount(np.digitize(lN, ABS_EDGES), minlength=ABS_NAMES.size)
+
+        # Fill the containsers
+        logN.append(lN)
+        v_abs.append(vel)
+        line_id.append(np.full(lN.size, i)) # for each line [ i, i, i, ...], number of the line repeated for the number of the absorbers. If lN is empty, np.full(0, i) is just an empty array
+
+    return {
+        # concatenate joins a list of arrays even empty or with different lengths into a single array
+        # np.array() of lists with different dimensions would raise a ValueError
+        "logN"      : np.concatenate(logN),     # 1D array with the columns of the absorbers
+        "v_abs"     : np.concatenate(v_abs),    # 1D array with the velocities of the absorbers
+        "line_id"   : np.concatenate(line_id),  # line to which each absorber belongs
+        "F_mean"    : F_mean,                   # mean flux along each line
+        "n_per_line": class_counts,             # count of classes for each line
+        "axes"      : axes,                     # ax to which the sightline is parallel to (0, 1 or 2)
+        "xy"        : xy,                       # coordinates of the sightline in the plane transverse to the box
+        "dX"        : gas["H0"] * (1 + gas["z"])**2 * gas["L"] / C_KMS,   # absorption path of one line
+        "z"         : gas["z"],  # redshift of the box in which the sightline is taken
+        "dv_win"    : dv_win,    # half-width of the velocity window of the absorbers
+        "seed"      : seed,      # reproducibility
+    }
